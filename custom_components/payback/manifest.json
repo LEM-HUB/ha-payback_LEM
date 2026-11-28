@@ -12,6 +12,6 @@
     "curl_cffi==0.16.3",
     "pydantic>=2.0.0"
   ],
-  "version": "1.0.3",
+  "version": "1.0.4",
   "quality_scale": "platinum"
 }

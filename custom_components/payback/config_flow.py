@@ -15,7 +15,6 @@ from homeassistant.core import callback
 
 from .api import (
     PaybackAPIClient,
-    PaybackAuthError,
     PaybackCookieError,
     PaybackWAFError,
     normalize_cookie_header,

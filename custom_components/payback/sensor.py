@@ -38,7 +38,7 @@ SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
     ),
     SensorEntityDescription(
         key="active_coupons",
-        name="Active Coupons",
+        name="Coupons",
         icon="mdi:ticket-percent",
         state_class=SensorStateClass.TOTAL,
     ),
@@ -97,7 +97,7 @@ class PaybackSensorEntity(
         if self.entity_description.key == "pending_points":
             return points.get("pending", 0)
         if self.entity_description.key == "active_coupons":
-            return len([c for c in coupons if c.get("activated")])
+            return len(coupons)
 
         return None
 
@@ -107,8 +107,18 @@ class PaybackSensorEntity(
         if not self.coordinator.data:
             return {}
 
+        coupons = self.coordinator.data.get("coupons", [])
         return {
             "customer_name": self.coordinator.data.get("customer_name"),
             "card_number": self.coordinator.data.get("card_number"),
             "last_updated": self.coordinator.data.get("last_updated"),
+            "activated_coupons": len([c for c in coupons if c.get("activated")]),
+            "coupons": [
+                {
+                    "title": c.get("title"),
+                    "partner": c.get("partner"),
+                    "activated": bool(c.get("activated")),
+                }
+                for c in coupons
+            ],
         }

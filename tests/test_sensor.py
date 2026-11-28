@@ -59,9 +59,14 @@ async def test_sensors_creation_and_values(hass: HomeAssistant) -> None:
         assert state is not None
         assert state.state == "500"
 
-        # Active coupons sensor
-        state = hass.states.get("sensor.payback_test_user_example_com_active_coupons")
+        # Coupons sensor counts every loaded coupon, activated ones as attribute
+        state = hass.states.get("sensor.payback_test_user_example_com_coupons")
         assert state is not None
-        assert state.state == "1"
+        assert state.state == "2"
         assert state.attributes["customer_name"] == "Erika Mustermann"
         assert state.attributes["card_number"] == "987654321"
+        assert state.attributes["activated_coupons"] == 1
+        assert [c["title"] for c in state.attributes["coupons"]] == [
+            "10x DM",
+            "5x Aral",
+        ]

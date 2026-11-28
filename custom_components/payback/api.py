@@ -405,10 +405,12 @@ class PaybackAPIClient:
     def _fetch_web_coupons(self) -> list[PaybackCoupon]:
         """Return coupons from the couponing API, never failing the points update."""
         try:
-            return parse_coupons_api(self._coupon_api_post(PAYBACK_COUPON_API, {}))
+            coupons = parse_coupons_api(self._coupon_api_post(PAYBACK_COUPON_API, {}))
         except Exception as exc:  # noqa: BLE001 - coupons must not block points
             _LOGGER.warning("Could not fetch PAYBACK coupons: %s", exc)
             return []
+        _LOGGER.debug("PAYBACK coupon API returned %d coupons", len(coupons))
+        return coupons
 
     def login(self) -> bool:
         """Authenticate via browser session cookie or mobile session API."""
