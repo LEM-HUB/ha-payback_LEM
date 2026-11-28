@@ -15,6 +15,8 @@ _LOGGER = logging.getLogger(__name__)
 # Base API URLs
 PAYBACK_API_BASE = "https://www.payback.de/pb/v1/"
 PAYBACK_WEB_BASE = "https://www.payback.de"
+PAYBACK_COUPON_API = "/couponing/api/nutshell-coupons"
+PAYBACK_COUPON_ACTIVATION_API = "/couponing/api/coupon-activation"
 USER_AGENT = "PAYBACK/8.5.0 (Android 14; Mobile; de_DE)"
 WEB_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -247,6 +249,49 @@ def parse_points_html(html: str, default_card: str) -> tuple[str, str, PaybackPo
     raise PaybackAuthError("Could not parse PAYBACK points from /punktekonto response")
 
 
+def parse_coupons_api(payload: Any) -> list[PaybackCoupon]:
+    """Parse coupons from the /couponing/api/nutshell-coupons payload."""
+    items: Any = payload
+    if isinstance(payload, dict):
+        items = (
+            payload.get("coupons")
+            or payload.get("items")
+            or payload.get("data")
+            or []
+        )
+        if isinstance(items, dict):
+            items = items.get("coupons") or items.get("items") or []
+    if not isinstance(items, list):
+        return []
+
+    coupons: list[PaybackCoupon] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        cid = item.get("couponId") or item.get("id")
+        if cid is None:
+            continue
+        status = str(item.get("status") or "").lower()
+        coupons.append(
+            PaybackCoupon(
+                couponId=str(cid),
+                title=str(item.get("title") or item.get("headline") or ""),
+                description=str(item.get("description") or ""),
+                partnerName=str(
+                    item.get("partnerName") or item.get("partnerShortName") or ""
+                ),
+                multiplier=str(
+                    item.get("multiplier") or item.get("pointsMultiplier") or ""
+                ),
+                validUntil=str(item.get("validUntil") or item.get("validTo") or ""),
+                activated=bool(item.get("activated"))
+                or bool(item.get("isActivated"))
+                or status == "activated",
+            )
+        )
+    return coupons
+
+
 def parse_coupons_html(html: str) -> list[PaybackCoupon]:
     """Parse coupons from /coupons hydrated JSON or HTML attributes."""
     for obj in _extract_embedded_json_objects(html):
@@ -386,6 +431,59 @@ class PaybackAPIClient:
             raise PaybackAuthError("PAYBACK session cookie expired or not logged in")
         return body
 
+    def _web_post_json(self, path: str, payload: dict[str, Any]) -> Any:
+        """POST JSON to a www.payback.de couponing endpoint using the web session."""
+        url = f"{PAYBACK_WEB_BASE}{path}"
+        headers = {
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json",
+            "User-Agent": WEB_USER_AGENT,
+            "Accept-Language": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Origin": PAYBACK_WEB_BASE,
+            "Referer": f"{PAYBACK_WEB_BASE}/coupons",
+            "X-Requested-With": "XMLHttpRequest",
+        }
+        response = self.session.request(
+            "POST",
+            url,
+            data=json.dumps(payload),
+            headers=headers,
+            impersonate="chrome",
+            timeout=15.0,
+        )
+        body = getattr(response, "text", "") or ""
+        if _is_waf_challenge(response.status_code, body):
+            raise PaybackWAFError(
+                f"PAYBACK web API {path} blocked by Imperva/Incapsula WAF challenge"
+            )
+        if response.status_code in (401, 404):
+            raise PaybackAuthError(
+                f"PAYBACK web API {path} returned HTTP {response.status_code}"
+            )
+        response.raise_for_status()
+        if not body.strip():
+            return {}
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise PaybackError(
+                f"PAYBACK web API {path} returned non-JSON response"
+            ) from exc
+
+    def _fetch_web_coupons(self) -> list[PaybackCoupon]:
+        """Fetch coupons via the couponing API, falling back to the /coupons page."""
+        try:
+            coupons = parse_coupons_api(self._web_post_json(PAYBACK_COUPON_API, {}))
+            if coupons:
+                return coupons
+            _LOGGER.debug("PAYBACK coupon API returned no coupons, trying /coupons")
+        except PaybackError as exc:
+            _LOGGER.debug("PAYBACK coupon API unavailable (%s), trying /coupons", exc)
+        except Exception as exc:
+            _LOGGER.debug("PAYBACK coupon API request failed: %s", exc)
+
+        return parse_coupons_html(self._web_get("/coupons"))
+
     def login(self) -> bool:
         """Authenticate via browser session cookie or mobile session API."""
         self._web_authenticated = False
@@ -437,14 +535,13 @@ class PaybackAPIClient:
             card_no, customer_name, points = parse_points_html(
                 points_html, self.username
             )
-            coupons: list[PaybackCoupon] = []
             try:
-                coupons_html = self._web_get("/coupons")
-                coupons = parse_coupons_html(coupons_html)
+                coupons = self._fetch_web_coupons()
             except PaybackError:
                 raise
             except Exception as exc:
-                _LOGGER.debug("Failed parsing /coupons page: %s", exc)
+                _LOGGER.debug("Failed fetching coupons: %s", exc)
+                coupons = []
             return PaybackAccount(
                 cardNumber=card_no,
                 customerName=customer_name,
@@ -455,7 +552,13 @@ class PaybackAPIClient:
         raise PaybackAuthError("Not authenticated with PAYBACK")
 
     def activate_coupon(self, coupon_id: str) -> bool:
-        """Activate a specific coupon via Payback API."""
+        """Activate a specific coupon via the couponing API or Payback mobile API."""
+        if self._cookies and not self._auth_token:
+            self._web_post_json(
+                PAYBACK_COUPON_ACTIVATION_API, {"couponId": coupon_id}
+            )
+            return True
+
         activate_url = f"{PAYBACK_API_BASE}coupons/{coupon_id}/activate"
         self._request("POST", activate_url)
         return True

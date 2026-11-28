@@ -3,7 +3,7 @@
   <p><strong>A secure, robust Home Assistant integration that fetches your PAYBACK points balance, active & available coupons, and account activity directly using TLS-impersonated mobile API clients.</strong></p>
 
   [![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge)](https://hacs.xyz)
-  [![Version](https://img.shields.io/badge/version-1.0.1-blue?style=for-the-badge)](custom_components/payback/manifest.json)
+  [![Version](https://img.shields.io/badge/version-1.0.2-blue?style=for-the-badge)](custom_components/payback/manifest.json)
   [![Last commit](https://img.shields.io/github/last-commit/LEM-HUB/ha-payback_LEM?style=for-the-badge)](https://github.com/LEM-HUB/ha-payback_LEM/commits/main)
   [![License](https://img.shields.io/github/license/LEM-HUB/ha-payback_LEM?style=for-the-badge)](LICENSE)
 </div>

@@ -13,6 +13,7 @@ from custom_components.payback.api import (
     PaybackWAFError,
     extract_bbst_token,
     normalize_cookie_header,
+    parse_coupons_api,
 )
 
 
@@ -105,6 +106,103 @@ def test_cookie_login_and_web_account_parsing():
         assert len(acc.coupons) == 1
         assert acc.coupons[0].coupon_id == "cp1"
         assert acc.coupons[0].partner_name == "REWE"
+
+
+def test_parse_coupons_api_payload():
+    """Couponing API payload is mapped to PaybackCoupon models."""
+    payload = [
+        {
+            "id": "cp9",
+            "headline": "8x Punkte",
+            "partnerShortName": "EDEKA",
+            "status": "activated",
+            "couponType": "flex",
+        },
+        {"id": "cp10", "title": "2x Aral", "status": "notActivated"},
+        {"noId": True},
+    ]
+    coupons = parse_coupons_api(payload)
+    assert [c.coupon_id for c in coupons] == ["cp9", "cp10"]
+    assert coupons[0].title == "8x Punkte"
+    assert coupons[0].partner_name == "EDEKA"
+    assert coupons[0].activated is True
+    assert coupons[1].activated is False
+    assert parse_coupons_api({"coupons": payload})[0].coupon_id == "cp9"
+    assert parse_coupons_api({"unexpected": 1}) == []
+
+
+def test_cookie_account_fetches_coupons_via_api():
+    """Coupons are pulled from the couponing API instead of parsing HTML."""
+    client = PaybackAPIClient(
+        "1234567890",
+        "pass",
+        session_cookie="visid_incap_1=a; incap_ses_1=b; bbst=tok1",
+    )
+    points_html = """
+    <html><script type="application/json">
+    {"account":{"cardNumber":"1234567890","totalPoints":10,"availablePoints":10}}
+    </script></html>
+    """
+    coupons_json = (
+        '[{"id":"cp9","headline":"8x Punkte","partnerShortName":"EDEKA",'
+        '"status":"activated"}]'
+    )
+    calls = []
+
+    def mock_req(method, url, **kwargs):
+        calls.append((method, url))
+        r = MagicMock()
+        r.status_code = 200
+        r.url = url
+        if "nutshell-coupons" in url:
+            r.text = coupons_json
+        elif "/punktekonto" in url:
+            r.text = points_html
+        else:
+            r.text = ""
+        return r
+
+    with patch.object(client.session, "request", side_effect=mock_req):
+        assert client.login() is True
+        acc = client.get_account()
+
+    assert acc.points.total_points == 10
+    assert len(acc.coupons) == 1
+    assert acc.coupons[0].coupon_id == "cp9"
+    assert acc.coupons[0].partner_name == "EDEKA"
+    assert acc.coupons[0].activated is True
+    assert ("POST", "https://www.payback.de/couponing/api/nutshell-coupons") in calls
+
+
+def test_cookie_account_falls_back_to_coupons_html():
+    """Empty couponing API response falls back to parsing the /coupons page."""
+    client = PaybackAPIClient(
+        "1234567890", "pass", session_cookie="incap_ses_1=b; bbst=tok1"
+    )
+    points_html = '<script type="application/json">{"totalPoints":5}</script>'
+    coupons_html = (
+        '<script type="application/json">{"coupons":[{"couponId":"cp1",'
+        '"title":"10x","activated":true}]}</script>'
+    )
+
+    def mock_req(method, url, **kwargs):
+        r = MagicMock()
+        r.status_code = 200
+        r.url = url
+        if "nutshell-coupons" in url:
+            r.text = "[]"
+        elif "/punktekonto" in url:
+            r.text = points_html
+        else:
+            r.text = coupons_html
+        return r
+
+    with patch.object(client.session, "request", side_effect=mock_req):
+        assert client.login() is True
+        acc = client.get_account()
+
+    assert [c.coupon_id for c in acc.coupons] == ["cp1"]
+    assert acc.coupons[0].activated is True
 
 
 def test_cookie_login_waf_and_missing_keys_raise():
