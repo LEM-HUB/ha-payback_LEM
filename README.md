@@ -3,7 +3,7 @@
   <p><strong>A secure, robust Home Assistant integration that fetches your PAYBACK points balance, active & available coupons, and account activity directly using TLS-impersonated mobile API clients.</strong></p>
 
   [![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge)](https://hacs.xyz)
-  [![Version](https://img.shields.io/badge/version-1.0.4-blue?style=for-the-badge)](custom_components/payback/manifest.json)
+  [![Version](https://img.shields.io/badge/version-1.0.5-blue?style=for-the-badge)](custom_components/payback/manifest.json)
   [![Last commit](https://img.shields.io/github/last-commit/LEM-HUB/ha-payback_LEM?style=for-the-badge)](https://github.com/LEM-HUB/ha-payback_LEM/commits/main)
   [![License](https://img.shields.io/github/license/LEM-HUB/ha-payback_LEM?style=for-the-badge)](LICENSE)
 </div>
@@ -18,7 +18,7 @@
 | [🛠️ Options](#-options-flow) | [🧑‍💻 Diagnostics](#-diagnostics) | [📄 License](#-license) | |
 
 ### Why use this integration?
-Instead of brittle web scraping or resource-heavy headless browsers, this integration connects directly using native mobile API endpoints with `curl_cffi` for advanced TLS-fingerprinted client impersonation. It fetches structured points breakdowns and available deal coupons in real time.
+Instead of brittle HTML scraping or resource-heavy headless browsers, this integration talks to PAYBACK with `curl_cffi` for advanced TLS-fingerprinted client impersonation. It reuses your existing web session and reads the data PAYBACK renders to your browser, so points breakdowns and the full coupon list arrive in real time.
 
 It groups all sensors under a single PAYBACK Account device and implements domain-wide lock serialization, random jitter delays, persistent storage caching, and exponential backoffs to keep your setup safe from rate-limiting bans.
 
@@ -31,7 +31,7 @@ It groups all sensors under a single PAYBACK Account device and implements domai
   - **Available Points**: Redeemable points available for rewards & discounts.
   - **Pending Points**: Currently locked/pending points from recent transactions.
 - **🎟️ Coupon Management**:
-  - **Active Coupons**: Count of currently activated deal coupons.
+  - **Coupons**: Count of all coupons in the account, with the full coupon list and the activated count as attributes.
   - **Auto Coupon Activation**: Optional background feature to auto-activate new partner coupons.
 - **📱 PAYBACK Account Device Grouping**:
   - All sensors are grouped under a dedicated **PAYBACK (Account)** device entry.

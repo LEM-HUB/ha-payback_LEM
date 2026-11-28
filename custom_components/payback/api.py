@@ -15,7 +15,6 @@ _LOGGER = logging.getLogger(__name__)
 # Base API URLs
 PAYBACK_API_BASE = "https://www.payback.de/pb/v1/"
 PAYBACK_WEB_BASE = "https://www.payback.de"
-PAYBACK_COUPON_API = "/couponing/api/nutshell-coupons"
 PAYBACK_COUPON_ACTIVATION_API = "/couponing/api/coupon-activation"
 USER_AGENT = "PAYBACK/8.5.0 (Android 14; Mobile; de_DE)"
 WEB_USER_AGENT = (
@@ -70,15 +69,20 @@ def extract_bbst_token(cookies: dict[str, str]) -> str | None:
 
 
 def _is_waf_challenge(status_code: int, body: str) -> bool:
-    """Return True if the response indicates an Imperva/Incapsula WAF block."""
+    """Return True if the response is an Imperva/Incapsula block, not a page."""
     if status_code == 429:
         return True
     lowered = body.lower()
-    return (
-        "_incapsula_resource" in lowered
-        or "request unsuccessful" in lowered
+    blocked_page = (
+        "request unsuccessful" in lowered
         or "incapsula incident id" in lowered
+        or "_incapsula_resource" in lowered
     )
+    if status_code in (401, 403):
+        return blocked_page
+    # Regular pages embed the Incapsula bootstrap script, so only short
+    # documents can be the interstitial challenge itself.
+    return blocked_page and len(body) < 2000
 
 
 def _is_login_page(url: str, body: str) -> bool:
@@ -94,132 +98,94 @@ def _is_login_page(url: str, body: str) -> bool:
     )
 
 
-def _parse_int(value: Any) -> int:
-    """Parse localized integer strings such as '1.234' or '1,234' safely."""
-    if isinstance(value, bool):
-        return 0
-    if isinstance(value, (int, float)):
-        return int(value)
-    digits = re.sub(r"[^\d-]", "", str(value))
-    if not digits or digits == "-":
-        return 0
-    try:
-        return int(digits)
-    except ValueError:
-        return 0
+_NEXT_FLIGHT_RE = re.compile(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)')
+_JSON_SCRIPT_RE = re.compile(
+    r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>',
+    re.DOTALL | re.IGNORECASE,
+)
 
 
-def _extract_embedded_json_objects(html: str) -> list[dict[str, Any]]:
-    """Extract JSON objects from __NEXT_DATA__ or application/json script tags."""
-    objects: list[dict[str, Any]] = []
-    for match in re.finditer(
-        r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>',
-        html,
-        re.DOTALL | re.IGNORECASE,
-    ):
-        raw_json = match.group(1).strip()
-        if not raw_json:
-            continue
+def _page_payload(html: str) -> str:
+    """Return the server-rendered data of a payback.de page as one string."""
+    parts: list[str] = []
+    for match in _NEXT_FLIGHT_RE.finditer(html):
         try:
-            parsed = json.loads(raw_json)
-            if isinstance(parsed, dict):
-                objects.append(parsed)
+            parts.append(json.loads(match.group(1)))
         except json.JSONDecodeError:
             continue
-    return objects
+    parts.extend(match.group(1) for match in _JSON_SCRIPT_RE.finditer(html))
+    return "".join(parts)
 
 
-def _walk_find_points(obj: Any) -> dict[str, int] | None:
-    """Recursively locate points fields inside hydrated Payback JSON."""
-    if isinstance(obj, dict):
-        for total_k, avail_k, pend_k in (
-            ("totalPoints", "availablePoints", "pendingPoints"),
-            ("total", "available", "pending"),
-            ("punkte", "verfuegbarePunkte", "gesperrtePunkte"),
-        ):
-            if total_k in obj or avail_k in obj:
-                total = _parse_int(obj.get(total_k, 0))
-                avail = _parse_int(obj.get(avail_k, total))
-                pend = _parse_int(obj.get(pend_k, 0))
-                return {"total": total, "available": avail, "pending": pend}
-        for val in obj.values():
-            found = _walk_find_points(val)
-            if found is not None:
-                return found
-    elif isinstance(obj, list):
-        for item in obj:
-            found = _walk_find_points(item)
-            if found is not None:
-                return found
+def _payload_int(payload: str, *keys: str) -> int | None:
+    """Return the first integer value found for one of the JSON keys."""
+    for key in keys:
+        match = re.search(rf'"{key}"\s*:\s*(\d+)', payload)
+        if match:
+            return int(match.group(1))
     return None
 
 
 def parse_points_html(html: str, default_card: str) -> tuple[str, str, PaybackPoints]:
-    """Parse points balance and customer metadata from /punktekonto HTML."""
-    for obj in _extract_embedded_json_objects(html):
-        pts = _walk_find_points(obj)
-        if pts is not None:
-            card_match = re.search(r'"cardNumber"\s*:\s*"([^"]+)"', html)
-            name_match = re.search(r'"customerName"\s*:\s*"([^"]+)"', html)
-            return (
-                card_match.group(1) if card_match else default_card,
-                name_match.group(1)
-                if name_match
-                else f"Payback Customer ({default_card})",
-                PaybackPoints(
-                    totalPoints=pts["total"],
-                    availablePoints=pts["available"],
-                    pendingPoints=pts["pending"],
+    """Parse points balance and customer metadata from the /punktekonto page."""
+    payload = _page_payload(html)
+    total = _payload_int(payload, "totalPoints")
+    available = _payload_int(payload, "availablePoints")
+    if total is None and available is None:
+        raise PaybackAuthError(
+            "Could not parse PAYBACK points from /punktekonto response"
+        )
+
+    card_match = re.search(r'"cardNumber"\s*:\s*"([^"]+)"', payload)
+    name_match = re.search(r'"customerName"\s*:\s*"([^"]+)"', payload)
+    card = card_match.group(1) if card_match else default_card
+    return (
+        card,
+        name_match.group(1) if name_match else f"Payback Customer ({card})",
+        PaybackPoints(
+            totalPoints=total if total is not None else available or 0,
+            availablePoints=available if available is not None else total or 0,
+            pendingPoints=_payload_int(payload, "blockedPoints", "pendingPoints") or 0,
+        ),
+    )
+
+
+def parse_coupons_page(html: str) -> list[PaybackCoupon]:
+    """Parse the server-rendered coupon list of the /coupons page."""
+    payload = _page_payload(html)
+    decoder = json.JSONDecoder()
+    coupons: list[PaybackCoupon] = []
+    seen: set[str] = set()
+    position = 0
+    while (start := payload.find('{"id":"', position)) != -1:
+        try:
+            item, position = decoder.raw_decode(payload, start)
+        except json.JSONDecodeError:
+            position = start + 1
+            continue
+        if (
+            not isinstance(item, dict)
+            or "couponType" not in item
+            or "status" not in item
+        ):
+            continue
+        coupon_id = str(item.get("id") or "")
+        if not coupon_id or coupon_id in seen:
+            continue
+        seen.add(coupon_id)
+        coupons.append(
+            PaybackCoupon(
+                couponId=coupon_id,
+                title=str(item.get("label") or ""),
+                description=str(item.get("description") or ""),
+                partnerName=str(
+                    item.get("partnerName") or item.get("partnerShortName") or ""
                 ),
+                validUntil=str(item.get("validity") or ""),
+                activated=item.get("status") == "activated",
             )
-
-    total_m = re.search(
-        r"(?:Gesamtpunkte|Punktestand|Total\s*Points)[^\d]{0,40}([\d.,]+)",
-        html,
-        re.IGNORECASE,
-    )
-    avail_m = re.search(
-        r"(?:Verf(?:ü|ue|&uuml;)gbare\s*Punkte|Available\s*Points)[^\d]{0,40}([\d.,]+)",
-        html,
-        re.IGNORECASE,
-    )
-    pend_m = re.search(
-        r"(?:Gesperrte\s*Punkte|Pending\s*Points)[^\d]{0,40}([\d.,]+)",
-        html,
-        re.IGNORECASE,
-    )
-    if total_m is not None or avail_m is not None:
-        total = (
-            _parse_int(total_m.group(1))
-            if total_m is not None
-            else _parse_int(avail_m.group(1))  # type: ignore[union-attr]
         )
-        avail = _parse_int(avail_m.group(1)) if avail_m is not None else total
-        pend = _parse_int(pend_m.group(1)) if pend_m else 0
-        return (
-            default_card,
-            f"Payback Customer ({default_card})",
-            PaybackPoints(totalPoints=total, availablePoints=avail, pendingPoints=pend),
-        )
-
-    raise PaybackAuthError("Could not parse PAYBACK points from /punktekonto response")
-
-
-def parse_coupons_api(payload: Any) -> list[PaybackCoupon]:
-    """Map a /couponing/api/nutshell-coupons response to coupon models."""
-    if not isinstance(payload, list):
-        return []
-
-    return [
-        PaybackCoupon(
-            couponId=str(item["id"]),
-            title=str(item.get("headline") or ""),
-            partnerName=str(item.get("partnerShortName") or ""),
-            activated=str(item.get("status") or "").lower() == "activated",
-        )
-        for item in payload
-        if isinstance(item, dict) and item.get("id") is not None
-    ]
+    return coupons
 
 
 def parse_coupon_api_headers(html: str) -> dict[str, str]:
@@ -372,7 +338,7 @@ class PaybackAPIClient:
         return body
 
     def _load_coupon_headers(self) -> dict[str, str]:
-        """Read the XSRF token and page-load rcid the couponing API requires."""
+        """Read the XSRF token and page-load rcid the activation endpoint needs."""
         headers = parse_coupon_api_headers(self._web_get("/coupons"))
         if "X-Xsrf-Token" not in headers:
             raise PaybackError("PAYBACK /coupons page did not expose a csrf_token")
@@ -403,13 +369,13 @@ class PaybackAPIClient:
             ) from exc
 
     def _fetch_web_coupons(self) -> list[PaybackCoupon]:
-        """Return coupons from the couponing API, never failing the points update."""
+        """Return the coupons the /coupons page renders, never failing points."""
         try:
-            coupons = parse_coupons_api(self._coupon_api_post(PAYBACK_COUPON_API, {}))
+            coupons = parse_coupons_page(self._web_get("/coupons"))
         except Exception as exc:  # noqa: BLE001 - coupons must not block points
             _LOGGER.warning("Could not fetch PAYBACK coupons: %s", exc)
             return []
-        _LOGGER.debug("PAYBACK coupon API returned %d coupons", len(coupons))
+        _LOGGER.debug("PAYBACK coupons loaded: %d", len(coupons))
         return coupons
 
     def login(self) -> bool:
