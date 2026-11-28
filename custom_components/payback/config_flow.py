@@ -80,7 +80,7 @@ class PaybackConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_cookie"
             except PaybackWAFError:
                 errors["base"] = "waf_blocked"
-            except PaybackAuthError, Exception:
+            except Exception:
                 errors["base"] = "auth_failed"
 
         schema = vol.Schema(
