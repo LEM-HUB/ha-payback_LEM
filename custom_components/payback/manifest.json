@@ -5,9 +5,9 @@
     "@FaserF"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/FaserF/ha-payback",
+  "documentation": "https://github.com/LEM-HUB/ha-payback_LEM",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/FaserF/ha-payback/issues",
+  "issue_tracker": "https://github.com/LEM-HUB/ha-payback_LEM/issues",
   "requirements": [
     "curl_cffi==0.16.3",
     "pydantic>=2.0.0"

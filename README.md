@@ -3,9 +3,9 @@
   <p><strong>A secure, robust Home Assistant integration that fetches your PAYBACK points balance, active & available coupons, and account activity directly using TLS-impersonated mobile API clients.</strong></p>
 
   [![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge)](https://hacs.xyz)
-  [![Downloads (Current release)](https://img.shields.io/github/downloads/FaserF/ha-payback/latest/payback.zip?label=Downloads%20(Current%20release)&style=for-the-badge)](https://github.com/FaserF/ha-payback/releases)
-  [![GitHub Release](https://img.shields.io/github/v/release/FaserF/ha-payback?style=for-the-badge)](https://github.com/FaserF/ha-payback/releases)
-  [![License](https://img.shields.io/github/license/FaserF/ha-payback?style=for-the-badge)](LICENSE)
+  [![Version](https://img.shields.io/badge/version-1.0.0-blue?style=for-the-badge)](custom_components/payback/manifest.json)
+  [![Last commit](https://img.shields.io/github/last-commit/LEM-HUB/ha-payback_LEM?style=for-the-badge)](https://github.com/LEM-HUB/ha-payback_LEM/commits/main)
+  [![License](https://img.shields.io/github/license/LEM-HUB/ha-payback_LEM?style=for-the-badge)](LICENSE)
 </div>
 
 ---
@@ -80,15 +80,15 @@ This integration is fully compatible with [HACS](https://hacs.xyz/).
 
 1. Open HACS in Home Assistant.
 2. Click on the three dots in the top right corner and select **Custom repositories**.
-3. Add `https://github.com/FaserF/ha-payback` with category **Integration**.
+3. Add `https://github.com/LEM-HUB/ha-payback_LEM` with category **Integration**.
 4. Search for "PAYBACK Deutschland".
 5. Install and restart Home Assistant.
 
-[![Open HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=FaserF&repository=ha-payback&category=integration)
+[![Open HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=LEM-HUB&repository=ha-payback_LEM&category=integration)
 
 ### Manual Installation
 
-1. Download the latest release zip file.
+1. Download the repository as ZIP (`Code` > `Download ZIP`) or the latest release, if one is published.
 2. Extract the `custom_components/payback` folder into your Home Assistant's `custom_components` directory.
 3. Restart Home Assistant.
 
