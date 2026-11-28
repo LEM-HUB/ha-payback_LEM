@@ -71,7 +71,7 @@ def extract_bbst_token(cookies: dict[str, str]) -> str | None:
 
 def _is_waf_challenge(status_code: int, body: str) -> bool:
     """Return True if the response indicates an Imperva/Incapsula WAF block."""
-    if status_code in (403, 429):
+    if status_code == 429:
         return True
     lowered = body.lower()
     return (
@@ -154,50 +154,6 @@ def _walk_find_points(obj: Any) -> dict[str, int] | None:
     return None
 
 
-def _walk_find_coupons(obj: Any) -> list[PaybackCoupon]:
-    """Recursively locate coupon lists inside hydrated Payback JSON."""
-    coupons: list[PaybackCoupon] = []
-    seen: set[str] = set()
-
-    def _visit(node: Any) -> None:
-        if isinstance(node, dict):
-            cid = node.get("couponId") or node.get("id")
-            if cid and (
-                "partnerName" in node
-                or "activated" in node
-                or "title" in node
-                or "multiplier" in node
-            ):
-                cid_str = str(cid)
-                if cid_str not in seen:
-                    seen.add(cid_str)
-                    coupons.append(
-                        PaybackCoupon(
-                            couponId=cid_str,
-                            title=str(node.get("title") or node.get("headline") or ""),
-                            description=str(node.get("description") or ""),
-                            partnerName=str(
-                                node.get("partnerName") or node.get("partner") or ""
-                            ),
-                            multiplier=str(node.get("multiplier") or ""),
-                            validUntil=str(node.get("validUntil") or ""),
-                            activated=bool(
-                                node.get("activated")
-                                or node.get("isActivated")
-                                or False
-                            ),
-                        )
-                    )
-            for val in node.values():
-                _visit(val)
-        elif isinstance(node, list):
-            for item in node:
-                _visit(item)
-
-    _visit(obj)
-    return coupons
-
-
 def parse_points_html(html: str, default_card: str) -> tuple[str, str, PaybackPoints]:
     """Parse points balance and customer metadata from /punktekonto HTML."""
     for obj in _extract_embedded_json_objects(html):
@@ -250,73 +206,35 @@ def parse_points_html(html: str, default_card: str) -> tuple[str, str, PaybackPo
 
 
 def parse_coupons_api(payload: Any) -> list[PaybackCoupon]:
-    """Parse coupons from the /couponing/api/nutshell-coupons payload."""
-    items: Any = payload
-    if isinstance(payload, dict):
-        items = (
-            payload.get("coupons")
-            or payload.get("items")
-            or payload.get("data")
-            or []
-        )
-        if isinstance(items, dict):
-            items = items.get("coupons") or items.get("items") or []
-    if not isinstance(items, list):
+    """Map a /couponing/api/nutshell-coupons response to coupon models."""
+    if not isinstance(payload, list):
         return []
 
-    coupons: list[PaybackCoupon] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        cid = item.get("couponId") or item.get("id")
-        if cid is None:
-            continue
-        status = str(item.get("status") or "").lower()
-        coupons.append(
-            PaybackCoupon(
-                couponId=str(cid),
-                title=str(item.get("title") or item.get("headline") or ""),
-                description=str(item.get("description") or ""),
-                partnerName=str(
-                    item.get("partnerName") or item.get("partnerShortName") or ""
-                ),
-                multiplier=str(
-                    item.get("multiplier") or item.get("pointsMultiplier") or ""
-                ),
-                validUntil=str(item.get("validUntil") or item.get("validTo") or ""),
-                activated=bool(item.get("activated"))
-                or bool(item.get("isActivated"))
-                or status == "activated",
-            )
+    return [
+        PaybackCoupon(
+            couponId=str(item["id"]),
+            title=str(item.get("headline") or ""),
+            partnerName=str(item.get("partnerShortName") or ""),
+            activated=str(item.get("status") or "").lower() == "activated",
         )
-    return coupons
+        for item in payload
+        if isinstance(item, dict) and item.get("id") is not None
+    ]
 
 
-def parse_coupons_html(html: str) -> list[PaybackCoupon]:
-    """Parse coupons from /coupons hydrated JSON or HTML attributes."""
-    for obj in _extract_embedded_json_objects(html):
-        found = _walk_find_coupons(obj)
-        if found:
-            return found
-
-    coupons: list[PaybackCoupon] = []
-    for match in re.finditer(
-        r'data-coupon-id=["\']([^"\']+)["\']([^>]*)', html, re.IGNORECASE
+def parse_coupon_api_headers(html: str) -> dict[str, str]:
+    """Extract the XSRF token and page-load rcid required by the couponing API."""
+    headers: dict[str, str] = {}
+    for meta_name, header_name in (
+        ("csrf_token", "X-Xsrf-Token"),
+        ("rcid", "X-Page-Load-Rcid"),
     ):
-        cid = match.group(1).strip()
-        attrs = match.group(2)
-        title_m = re.search(r'data-title=["\']([^"\']*)["\']', attrs)
-        partner_m = re.search(r'data-partner=["\']([^"\']*)["\']', attrs)
-        act_m = re.search(r'data-activated=["\']?(true|1)["\']?', attrs, re.IGNORECASE)
-        coupons.append(
-            PaybackCoupon(
-                couponId=cid,
-                title=title_m.group(1) if title_m else cid,
-                partnerName=partner_m.group(1) if partner_m else "",
-                activated=bool(act_m),
-            )
+        match = re.search(
+            rf'<meta name="{meta_name}" content="([^"]+)"', html, re.IGNORECASE
         )
-    return coupons
+        if match:
+            headers[header_name] = match.group(1)
+    return headers
 
 
 class PaybackPoints(BaseModel):
@@ -363,6 +281,7 @@ class PaybackAPIClient:
         self.session = requests.Session()
         self._auth_token: str | None = None
         self._web_authenticated = False
+        self._coupon_headers: dict[str, str] | None = None
         self._cookies: dict[str, str] = normalize_cookie_header(session_cookie)
 
         for k, v in self._cookies.items():
@@ -403,64 +322,77 @@ class PaybackAPIClient:
 
     def _web_get(self, path: str) -> str:
         """Perform a browser-like GET request against www.payback.de."""
+        return self._web_request("GET", path)
+
+    def _web_request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> str:
+        """Perform a request against www.payback.de with the browser web session."""
         url = f"{PAYBACK_WEB_BASE}{path}"
-        headers = {
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        req_headers = {
             "User-Agent": WEB_USER_AGENT,
             "Accept-Language": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Accept": (
+                "application/json, text/plain, */*"
+                if payload is not None
+                else "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            ),
         }
+        if payload is not None:
+            req_headers["Content-Type"] = "application/json"
+            req_headers["Origin"] = PAYBACK_WEB_BASE
+            req_headers["Referer"] = f"{PAYBACK_WEB_BASE}/coupons"
+        if headers:
+            req_headers.update(headers)
+
         response = self.session.request(
-            "GET",
+            method,
             url,
-            headers=headers,
+            data=json.dumps(payload) if payload is not None else None,
+            headers=req_headers,
             impersonate="chrome",
             timeout=15.0,
         )
         body = getattr(response, "text", "") or ""
-        resp_url = str(getattr(response, "url", url))
         if _is_waf_challenge(response.status_code, body):
             raise PaybackWAFError(
-                "PAYBACK request blocked by Imperva/Incapsula WAF challenge"
+                f"PAYBACK request to {path} blocked by Imperva/Incapsula WAF challenge"
             )
-        if response.status_code in (401, 404):
+        if response.status_code in (401, 403, 404):
             raise PaybackAuthError(
                 f"PAYBACK web endpoint {path} returned HTTP {response.status_code}"
             )
         response.raise_for_status()
-        if _is_login_page(resp_url, body):
+        if payload is None and _is_login_page(str(getattr(response, "url", url)), body):
             raise PaybackAuthError("PAYBACK session cookie expired or not logged in")
         return body
 
-    def _web_post_json(self, path: str, payload: dict[str, Any]) -> Any:
-        """POST JSON to a www.payback.de couponing endpoint using the web session."""
-        url = f"{PAYBACK_WEB_BASE}{path}"
-        headers = {
-            "Accept": "application/json, text/plain, */*",
-            "Content-Type": "application/json",
-            "User-Agent": WEB_USER_AGENT,
-            "Accept-Language": "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Origin": PAYBACK_WEB_BASE,
-            "Referer": f"{PAYBACK_WEB_BASE}/coupons",
-            "X-Requested-With": "XMLHttpRequest",
-        }
-        response = self.session.request(
-            "POST",
-            url,
-            data=json.dumps(payload),
-            headers=headers,
-            impersonate="chrome",
-            timeout=15.0,
-        )
-        body = getattr(response, "text", "") or ""
-        if _is_waf_challenge(response.status_code, body):
-            raise PaybackWAFError(
-                f"PAYBACK web API {path} blocked by Imperva/Incapsula WAF challenge"
+    def _load_coupon_headers(self) -> dict[str, str]:
+        """Read the XSRF token and page-load rcid the couponing API requires."""
+        headers = parse_coupon_api_headers(self._web_get("/coupons"))
+        if "X-Xsrf-Token" not in headers:
+            raise PaybackError("PAYBACK /coupons page did not expose a csrf_token")
+        return headers
+
+    def _coupon_api_post(self, path: str, payload: dict[str, Any]) -> Any:
+        """POST to a couponing endpoint, bootstrapping the XSRF token from /coupons."""
+        if self._coupon_headers is None:
+            self._coupon_headers = self._load_coupon_headers()
+        try:
+            body = self._web_request(
+                "POST", path, payload=payload, headers=self._coupon_headers
             )
-        if response.status_code in (401, 404):
-            raise PaybackAuthError(
-                f"PAYBACK web API {path} returned HTTP {response.status_code}"
+        except PaybackAuthError:
+            # XSRF tokens are bound to a page load, so fetch a fresh one once.
+            _LOGGER.debug("PAYBACK XSRF token rejected, refreshing it")
+            self._coupon_headers = self._load_coupon_headers()
+            body = self._web_request(
+                "POST", path, payload=payload, headers=self._coupon_headers
             )
-        response.raise_for_status()
         if not body.strip():
             return {}
         try:
@@ -471,18 +403,12 @@ class PaybackAPIClient:
             ) from exc
 
     def _fetch_web_coupons(self) -> list[PaybackCoupon]:
-        """Fetch coupons via the couponing API, falling back to the /coupons page."""
+        """Return coupons from the couponing API, never failing the points update."""
         try:
-            coupons = parse_coupons_api(self._web_post_json(PAYBACK_COUPON_API, {}))
-            if coupons:
-                return coupons
-            _LOGGER.debug("PAYBACK coupon API returned no coupons, trying /coupons")
-        except PaybackError as exc:
-            _LOGGER.debug("PAYBACK coupon API unavailable (%s), trying /coupons", exc)
-        except Exception as exc:
-            _LOGGER.debug("PAYBACK coupon API request failed: %s", exc)
-
-        return parse_coupons_html(self._web_get("/coupons"))
+            return parse_coupons_api(self._coupon_api_post(PAYBACK_COUPON_API, {}))
+        except Exception as exc:  # noqa: BLE001 - coupons must not block points
+            _LOGGER.warning("Could not fetch PAYBACK coupons: %s", exc)
+            return []
 
     def login(self) -> bool:
         """Authenticate via browser session cookie or mobile session API."""
@@ -535,13 +461,7 @@ class PaybackAPIClient:
             card_no, customer_name, points = parse_points_html(
                 points_html, self.username
             )
-            try:
-                coupons = self._fetch_web_coupons()
-            except PaybackError:
-                raise
-            except Exception as exc:
-                _LOGGER.debug("Failed fetching coupons: %s", exc)
-                coupons = []
+            coupons = self._fetch_web_coupons()
             return PaybackAccount(
                 cardNumber=card_no,
                 customerName=customer_name,
@@ -554,7 +474,7 @@ class PaybackAPIClient:
     def activate_coupon(self, coupon_id: str) -> bool:
         """Activate a specific coupon via the couponing API or Payback mobile API."""
         if self._cookies and not self._auth_token:
-            self._web_post_json(
+            self._coupon_api_post(
                 PAYBACK_COUPON_ACTIVATION_API, {"couponId": coupon_id}
             )
             return True
