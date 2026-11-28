@@ -9,7 +9,7 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/FaserF/ha-payback/issues",
   "requirements": [
-    "curl_cffi==0.17.0",
+    "curl_cffi==0.16.3",
     "pydantic>=2.0.0"
   ],
   "version": "1.0.0",
